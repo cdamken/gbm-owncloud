@@ -95,11 +95,33 @@ def get_client(session_path: Path, totp_code: str | None) -> GbmClient:
             persist_to=session_path,
         )
     except AuthError as e:
-        msg = str(e).lower()
-        if any(k in msg for k in ("code", "mfa", "challenge", "totp")):
-            sys.stderr.write("ERROR: invalid or expired TOTP code.\n")
+        # Classify by the STRUCTURED error id from GBM, not by substring-
+        # matching the message. gbm-mx-api now surfaces GBM's real id/message
+        # (e.g. id="CodeMismatchException", message="El código que ingresaste
+        # es incorrecto."), so the old keyword match ("code"/"mfa"/...) would
+        # miss the Spanish message and misreport a wrong TOTP as bad
+        # credentials. The last stderr line becomes the UI's error detail, so
+        # pass GBM's own message through instead of a canned English string.
+        body = getattr(e, "body", None)
+        err_id = body.get("id") if isinstance(body, dict) else None
+        # /challenge rejections mean the TOTP was wrong/expired → reopen modal.
+        totp_error_ids = {"CodeMismatchException", "ExpiredCodeException"}
+        detail = str(e).strip() or "código inválido o expirado"
+        if err_id in totp_error_ids:
+            sys.stderr.write(f"ERROR: {detail}\n")
             sys.exit(11)
-        sys.stderr.write(f"ERROR: bad credentials ({e}).\n")
+        # Ambiguous ids (e.g. NotAuthorizedException) with a TOTP in flight are
+        # almost always the challenge step, since wrong credentials fail at the
+        # login step before we ever submit a code. Keep a message-based
+        # fallback for shapes without a usable id, then treat the rest as a
+        # credentials failure.
+        lowered = detail.lower()
+        if err_id is None and any(
+            k in lowered for k in ("código", "code", "mfa", "challenge", "totp")
+        ):
+            sys.stderr.write(f"ERROR: {detail}\n")
+            sys.exit(11)
+        sys.stderr.write(f"ERROR: {detail}\n")
         sys.exit(12)
     except MfaRequired as e:
         sys.stderr.write(f"ERROR: MFA challenge unresolved ({e}).\n")
