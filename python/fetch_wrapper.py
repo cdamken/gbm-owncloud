@@ -132,49 +132,53 @@ def get_client(session_path: Path, totp_code: str | None) -> GbmClient:
         )
     except RateLimited as e:
         # GBM throttled the attempt (HTTP 429). Not a wrong code — tell the
-        # user to wait. 21 == EXIT_RATE_LIMITED (shares its value with the
-        # wrapper-timeout code; the PHP layer currently maps both to 'timeout',
-        # so the message below is what the user actually reads).
+        # user to wait. Use a FIXED message: the error's own text is a transport
+        # string that embeds the request URL, which must not reach the user (it
+        # is kept in the [diag] line). 21 == EXIT_RATE_LIMITED (shares its value
+        # with the wrapper-timeout code; the PHP layer currently maps both to
+        # 'timeout', so this message is what the user actually reads).
         _log_diag("rate_limit", e)
-        detail = _error_detail(e) or "Demasiados intentos en GBM; espera unos minutos."
-        sys.stderr.write(f"ERROR: {detail}\n")
+        sys.stderr.write("ERROR: Demasiados intentos en GBM; espera unos minutos y reintenta.\n")
         sys.exit(21)
     except AuthError as e:
         # Classify by the STAGE the library recorded, NOT by guessing from the
         # error id or message. gbm-mx-api tags credentials-step failures
-        # (start_login) with stage="credentials" and challenge-step failures
-        # (complete_mfa) with stage="mfa". A challenge-step failure must NEVER
-        # be reported as "bad credentials" (exit 12): that told Carlos to
-        # re-save a password that was already correct. The last stderr line
-        # becomes the UI's error detail, so pass GBM's own message through.
+        # (start_login) with stage="credentials", login-step blocks with
+        # stage="blocked", and challenge-step failures with stage="mfa". A
+        # challenge-step failure must NEVER be reported as "bad credentials"
+        # (exit 12): that told Carlos to re-save a password that was correct.
+        # The last stderr line becomes the UI's error detail. Show GBM's own
+        # message ONLY for the 422 wrong/expired-code case (it is clean there);
+        # for blocks/transport errors use a fixed message so the raw URL never
+        # leaks (the raw text stays in the [diag] line).
         _log_diag(e.stage or "auth", e)
-        detail = _error_detail(e)
         if e.stage == "credentials":
-            sys.stderr.write(f"ERROR: {detail or 'Credenciales inválidas.'}\n")
+            sys.stderr.write(f"ERROR: {_error_detail(e) or 'Credenciales inválidas.'}\n")
             sys.exit(12)
+        if e.stage == "blocked":
+            # A 401/403 block at the login (password) step — not a code problem.
+            sys.stderr.write("ERROR: GBM bloqueó la petición; reintenta en un momento.\n")
+            sys.exit(20)
         # stage == "mfa" (or unknown): a challenge-step failure. Never exit 12.
         err_id = e.body.get("id") if isinstance(e.body, dict) else None
         if err_id in ("LimitExceededException", "TooManyRequestsException"):
-            sys.stderr.write(
-                f"ERROR: {detail or 'Demasiados intentos; espera unos minutos.'}\n"
-            )
+            sys.stderr.write("ERROR: Demasiados intentos; espera unos minutos y reintenta.\n")
             sys.exit(21)
         if e.status_code in (401, 403):
-            # A block/WAF response, not a wrong code — don't say "código
-            # incorrecto". Still exit 11 so the modal reopens for a retry.
-            sys.stderr.write(
-                f"ERROR: {detail or 'GBM bloqueó la petición; reintenta en un momento.'}\n"
-            )
+            # A block/WAF response during the challenge, not a wrong code — fixed
+            # message, no raw URL. Still exit 11 so the modal reopens for retry.
+            sys.stderr.write("ERROR: GBM bloqueó la petición; reintenta en un momento.\n")
             sys.exit(11)
-        sys.stderr.write(f"ERROR: {detail or 'Código inválido o expirado.'}\n")
+        # 422: GBM's own clean message ("El código que ingresaste es incorrecto.").
+        sys.stderr.write(f"ERROR: {_error_detail(e) or 'Código inválido o expirado.'}\n")
         sys.exit(11)
     except ApiError as e:
-        # A non-auth API error on the login/challenge path (e.g. 400). The old
-        # code let this escape get_client and crash the wrapper to exit 1;
-        # report it as a generic API error instead.
+        # A non-auth API error on the login/challenge path (5xx, 400, …). The
+        # old code let this escape get_client and crash the wrapper to exit 1;
+        # report it as a generic API error. Fixed message — the error text
+        # carries the request URL, kept only in the [diag] line.
         _log_diag("api", e)
-        detail = _error_detail(e)
-        sys.stderr.write(f"ERROR: {detail or 'Error de API de GBM.'}\n")
+        sys.stderr.write("ERROR: Error de API de GBM; reintenta en un momento.\n")
         sys.exit(20)
     except MfaRequired as e:
         sys.stderr.write(f"ERROR: MFA challenge unresolved ({e}).\n")

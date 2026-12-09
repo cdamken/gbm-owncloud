@@ -102,6 +102,15 @@ _FAKE_PKG = textwrap.dedent(
                 )
             if what == "mfa_blocked":
                 raise AuthError("blocked", status_code=403, body=None, stage="mfa")
+            if what == "login_blocked":
+                raise AuthError(
+                    "POST https://auth.gbm.com/...: authentication failed",
+                    status_code=403,
+                    body=None,
+                    stage="blocked",
+                )
+            if what == "server_error":
+                raise ApiError("POST https://auth.gbm.com/...: 500", status_code=500)
             if what == "credentials":
                 raise AuthError(
                     "Usuario o contraseña.",
@@ -180,6 +189,14 @@ class TestWrapperClassification(unittest.TestCase):
 
     def test_mfa_blocked_is_mfa_invalid(self) -> None:
         self.assertEqual(self._run("mfa_blocked"), EXIT_MFA_INVALID)
+
+    def test_login_blocked_is_api_error_not_mfa(self) -> None:
+        # A 401/403 block at the login step must NOT reopen the code modal.
+        self.assertEqual(self._run("login_blocked"), EXIT_API_ERROR)
+
+    def test_server_error_is_api_error_not_crash(self) -> None:
+        # A 5xx must not be reported as a wrong code (would burn another TOTP).
+        self.assertEqual(self._run("server_error"), EXIT_API_ERROR)
 
     def test_credentials_stage_is_auth_failed(self) -> None:
         self.assertEqual(self._run("credentials"), EXIT_AUTH_FAILED)
