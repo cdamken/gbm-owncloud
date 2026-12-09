@@ -228,7 +228,8 @@ if [[ $DO_LIB -eq 1 ]]; then
         --exclude='build/' --exclude='dist/' --exclude='*.egg-info/' \
         --exclude='discovery/' --exclude='.github/' \
         --exclude='tests/' --exclude='docs/' --exclude='examples/' \
-        --exclude='*.har' --exclude='*.md' \
+        --exclude='*.har' \
+        --include='README.md' --exclude='*.md' \
         "${GBM_API_REPO}/" "${SERVER_HOST}:${SERVER_LIB_SRC}/"
   ok "gbm-mx-api source vendored"
 
