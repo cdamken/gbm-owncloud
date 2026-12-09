@@ -228,7 +228,8 @@ if [[ $DO_LIB -eq 1 ]]; then
         --exclude='build/' --exclude='dist/' --exclude='*.egg-info/' \
         --exclude='discovery/' --exclude='.github/' \
         --exclude='tests/' --exclude='docs/' --exclude='examples/' \
-        --exclude='*.har' --exclude='*.md' \
+        --exclude='*.har' \
+        --include='README.md' --exclude='*.md' \
         "${GBM_API_REPO}/" "${SERVER_HOST}:${SERVER_LIB_SRC}/"
   ok "gbm-mx-api source vendored"
 
@@ -251,11 +252,19 @@ if [[ $DO_LIB -eq 1 ]]; then
   "
   ok "gbm-mx-api reinstalled in app venv"
 
-  say "Smoke-test: import gbm_mx_api on server (app venv)"
-  ssh "${SSH_OPTS[@]}" "$SERVER_HOST" "
-    sudo -u www-data ${SERVER_VENV}/bin/python -c 'import gbm_mx_api; print(\"OK\", getattr(gbm_mx_api, \"__version__\", \"(no version attr)\"))'
-  "
-  ok "gbm-mx-api importable on server"
+  # Assert the server ends up on the SAME version we just vendored. A plain
+  # `import` check is not enough: if the reinstall silently failed (e.g. a
+  # build error), the OLD lib is still installed and imports fine, so the app
+  # ships against a stale data layer (new wrapper + old lib = crash). Compare
+  # against the vendored source's version and fail loudly on a mismatch.
+  EXPECT_LIB_VER="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "${GBM_API_REPO}/src/gbm_mx_api/_version.py" | head -1)"
+  say "Smoke-test: gbm_mx_api version on server == ${EXPECT_LIB_VER:-?} (app venv)"
+  srv_lib_ver=$(ssh "${SSH_OPTS[@]}" "$SERVER_HOST" \
+    "sudo -u www-data ${SERVER_VENV}/bin/python -c 'import gbm_mx_api; print(gbm_mx_api.__version__)'" 2>/dev/null | tr -d '\r\n')
+  if [[ -n "$EXPECT_LIB_VER" && "$srv_lib_ver" != "$EXPECT_LIB_VER" ]]; then
+    die "Lib reinstall did not take: server has gbm-mx-api ${srv_lib_ver:-none}, expected ${EXPECT_LIB_VER}. The pip build likely failed (check its output); the OLD lib is still installed."
+  fi
+  ok "gbm-mx-api on server: ${srv_lib_ver}"
 fi
 
 # ---------- step 4: cache invalidation ----------

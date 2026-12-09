@@ -72,8 +72,17 @@ class TestFetchWrapperSmoke(unittest.TestCase):
         self.assertNotIn('SyntaxError', err, f'Syntax error: {err!r}')
 
     def test_missing_credentials_returns_config_error(self):
-        """Without GBM_EMAIL/GBM_PASSWORD, must exit EXIT_CONFIG_ERROR."""
-        rc, _out, err = run_wrapper([])
+        """Without GBM_EMAIL/GBM_PASSWORD, must exit EXIT_CONFIG_ERROR.
+
+        Pass the required --session-path/--data-dir and a --totp so we reach the
+        credentials check instead of argparse erroring out (exit 2) when
+        gbm-mx-api IS installed in the interpreter. The credentials check lives
+        on the TOTP path, so --totp is needed to get there.
+        """
+        rc, _out, err = run_wrapper(
+            ['--session-path', '/tmp/gbm_smoke_session.json',
+             '--data-dir', '/tmp/gbm_smoke_data', '--totp', '123456']
+        )
         self.assertEqual(
             rc, EXIT_CONFIG_ERROR,
             f'Expected EXIT_CONFIG_ERROR ({EXIT_CONFIG_ERROR}) when creds missing, '
@@ -92,7 +101,10 @@ class TestFetchWrapperSmoke(unittest.TestCase):
 
     def test_full_flag_accepted(self):
         """--full + missing creds → config_error (not 'unrecognized arg')."""
-        rc, _out, err = run_wrapper(['--full'])
+        rc, _out, err = run_wrapper(
+            ['--full', '--session-path', '/tmp/gbm_smoke_session.json',
+             '--data-dir', '/tmp/gbm_smoke_data', '--totp', '123456']
+        )
         self.assertEqual(rc, EXIT_CONFIG_ERROR)
         self.assertNotIn('unrecognized', err.lower(),
                          f'--full was rejected by argparse: {err!r}')
