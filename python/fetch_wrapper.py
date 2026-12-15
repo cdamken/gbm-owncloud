@@ -21,9 +21,10 @@ the same as in server.py):
 
   0   success
   10  session expired AND no TOTP provided  → browser must show MFA modal
-  11  TOTP code invalid (challenge failed)
-  12  credentials invalid (wrong email / password)
+  11  TOTP code invalid / any challenge-step (MFA-stage) failure → re-prompt
+  12  credentials invalid (wrong email / password) — login-stage failure only
   20  network / API error
+  21  rate limited (HTTP 429 / attempt-limit) — tell the user to wait
   30  configuration error (lib missing, args missing, etc.)
 """
 from __future__ import annotations
@@ -39,6 +40,7 @@ try:
         AuthError,
         GbmClient,
         MfaRequired,
+        RateLimited,
         sync,
         try_refresh_saved,
     )
@@ -62,6 +64,40 @@ def make_fixed_totp_provider(code: str):
         return code
 
     return _provider
+
+
+def _error_detail(e: ApiError) -> str:
+    """The clean, user-facing message from a gbm-mx-api error.
+
+    Uses the error's ``detail`` (message WITHOUT the ``(HTTP nnn)`` suffix) when
+    available, falling back to ``str(e)``. This is what the UI shows, so it must
+    never contain the TOTP code or credentials (gbm-mx-api never puts them in a
+    message).
+    """
+    detail = getattr(e, "detail", None)
+    if isinstance(detail, str) and detail.strip():
+        return detail.strip()
+    return str(e).strip()
+
+
+def _log_diag(stage: str, e: ApiError) -> None:
+    """Write ONE structured diagnostic line to stderr for fetch.log.
+
+    It goes BEFORE the final ``ERROR: ...`` line (which the PHP layer reads as
+    the UI detail), so the real cause is debuggable from fetch.log without
+    exposing anything sensitive — no credentials, no TOTP code, only the stage,
+    HTTP status, GBM error id and request id.
+    """
+    body = getattr(e, "body", None)
+    err_id = body.get("id") if isinstance(body, dict) else None
+    sys.stderr.write(
+        "[diag] stage={} status={} id={} request_id={}\n".format(
+            stage,
+            getattr(e, "status_code", "?"),
+            err_id,
+            getattr(e, "request_id", None),
+        )
+    )
 
 
 def get_client(session_path: Path, totp_code: str | None) -> GbmClient:
@@ -94,13 +130,56 @@ def get_client(session_path: Path, totp_code: str | None) -> GbmClient:
             totp_provider=make_fixed_totp_provider(totp_code),
             persist_to=session_path,
         )
+    except RateLimited as e:
+        # GBM throttled the attempt (HTTP 429). Not a wrong code — tell the
+        # user to wait. Use a FIXED message: the error's own text is a transport
+        # string that embeds the request URL, which must not reach the user (it
+        # is kept in the [diag] line). 21 == EXIT_RATE_LIMITED (shares its value
+        # with the wrapper-timeout code; the PHP layer currently maps both to
+        # 'timeout', so this message is what the user actually reads).
+        _log_diag("rate_limit", e)
+        sys.stderr.write("ERROR: Demasiados intentos en GBM; espera unos minutos y reintenta.\n")
+        sys.exit(21)
     except AuthError as e:
-        msg = str(e).lower()
-        if any(k in msg for k in ("code", "mfa", "challenge", "totp")):
-            sys.stderr.write("ERROR: invalid or expired TOTP code.\n")
+        # Classify by the STAGE the library recorded, NOT by guessing from the
+        # error id or message. gbm-mx-api tags credentials-step failures
+        # (start_login) with stage="credentials", login-step blocks with
+        # stage="blocked", and challenge-step failures with stage="mfa". A
+        # challenge-step failure must NEVER be reported as "bad credentials"
+        # (exit 12): that told Carlos to re-save a password that was correct.
+        # The last stderr line becomes the UI's error detail. Show GBM's own
+        # message ONLY for the 422 wrong/expired-code case (it is clean there);
+        # for blocks/transport errors use a fixed message so the raw URL never
+        # leaks (the raw text stays in the [diag] line).
+        _log_diag(e.stage or "auth", e)
+        if e.stage == "credentials":
+            sys.stderr.write(f"ERROR: {_error_detail(e) or 'Credenciales inválidas.'}\n")
+            sys.exit(12)
+        if e.stage == "blocked":
+            # A 401/403 block at the login (password) step — not a code problem.
+            sys.stderr.write("ERROR: GBM bloqueó la petición; reintenta en un momento.\n")
+            sys.exit(20)
+        # stage == "mfa" (or unknown): a challenge-step failure. Never exit 12.
+        err_id = e.body.get("id") if isinstance(e.body, dict) else None
+        if err_id in ("LimitExceededException", "TooManyRequestsException"):
+            sys.stderr.write("ERROR: Demasiados intentos; espera unos minutos y reintenta.\n")
+            sys.exit(21)
+        if e.status_code in (401, 403):
+            # A block/WAF response during the challenge, not a wrong code — fixed
+            # message, no raw URL. Still exit 11 so the modal reopens for retry.
+            sys.stderr.write("ERROR: GBM bloqueó la petición; reintenta en un momento.\n")
             sys.exit(11)
-        sys.stderr.write(f"ERROR: bad credentials ({e}).\n")
-        sys.exit(12)
+        # 422: GBM's own clean message ("El código que ingresaste es incorrecto.").
+        sys.stderr.write(f"ERROR: {_error_detail(e) or 'Código inválido o expirado.'}\n")
+        sys.exit(11)
+    except ApiError as e:
+        # A non-auth API error on the login/challenge path (5xx, 400, …). The
+        # old code let this escape get_client and crash the wrapper to exit 1;
+        # report it as a generic API error. Fixed message — the error text
+        # carries the request URL, kept only in the [diag] line.
+        _log_diag("api", e)
+        sys.stderr.write("ERROR: Error de API de GBM; reintenta en un momento.\n")
+        sys.exit(20)
     except MfaRequired as e:
         sys.stderr.write(f"ERROR: MFA challenge unresolved ({e}).\n")
         sys.exit(11)

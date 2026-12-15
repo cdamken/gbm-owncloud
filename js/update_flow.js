@@ -289,20 +289,29 @@ async function submitTotp() {
       return;
     }
     hideProgressOverlay();
-    if (r.state === 'mfa_invalid' || r.state === 'mfa_required') {
+    if (r.state === 'mfa_required') {
+      // First prompt (session expired): no error yet, just ask for the code.
       openTotpModal();
-      errEl.textContent = 'Código incorrecto o ya expiró. Genera uno nuevo en tu app.';
+      inp.select();
+    } else if (r.state === 'mfa_invalid') {
+      // A rejected code. Prefer GBM's OWN reason (r.detail) over a canned
+      // string, so "código incorrecto" vs "código expiró" vs a block message
+      // reach the user instead of one generic line.
+      openTotpModal();
+      errEl.textContent = r.detail || 'Código incorrecto o ya expiró. Genera uno nuevo en tu app.';
       errEl.classList.add('show');
       inp.select();
     } else if (r.state === 'auth_failed') {
       openTotpModal();
-      errEl.textContent = 'Credenciales inválidas. Reabre ⚙ Configuración y guárdalas otra vez.';
+      errEl.textContent = r.detail || 'Credenciales inválidas. Reabre ⚙ Configuración y guárdalas otra vez.';
       errEl.classList.add('show');
     } else if (r.state === 'rate_limited') {
       openTotpModal();
-      errEl.textContent = '⚠ GBM+ limitó los intentos de login. Espera 15–30 min y reintenta.';
+      errEl.textContent = r.detail || '⚠ GBM+ limitó los intentos de login. Espera 15–30 min y reintenta.';
       errEl.classList.add('show');
     } else {
+      // Includes 'timeout' (which GBM also uses for rate-limit): show GBM's
+      // real detail when present.
       openTotpModal();
       errEl.textContent = r.detail || ('Error ' + r.http);
       errEl.classList.add('show');
